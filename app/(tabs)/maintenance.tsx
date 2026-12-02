@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet, ScrollView, Pressable, Alert } from 'react-native';
-import { Text, View } from '@/components/Themed';
+import { StyleSheet, ScrollView, Pressable, Alert, Text, View } from 'react-native';
 import { useRole } from '@/context/RoleContext';
 import { Wrench, CheckCircle2, AlertTriangle, Clock, ShieldCheck, XCircle, Plus } from 'lucide-react-native';
 
@@ -202,14 +201,14 @@ export default function MaintenanceScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F3F4F6',
   },
   contentContainer: {
     padding: 16,
     paddingBottom: 40,
   },
   headerBanner: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 18,
     flexDirection: 'row',
@@ -224,11 +223,11 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
   },
   headerDesc: {
     fontSize: 13,
-    color: '#64748b',
+    color: '#4B5563',
     marginTop: 2,
     lineHeight: 18,
   },
@@ -248,7 +247,7 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   ticketCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 18,
     marginBottom: 16,
@@ -273,11 +272,11 @@ const styles = StyleSheet.create({
   deviceTitle: {
     fontSize: 16,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
   },
   clientName: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#4B5563',
     marginTop: 2,
   },
   severityBadge: {
@@ -291,7 +290,7 @@ const styles = StyleSheet.create({
   },
   issueText: {
     fontSize: 13,
-    color: '#334155',
+    color: '#4B5563',
     marginBottom: 12,
   },
   statusBox: {
@@ -318,12 +317,12 @@ const styles = StyleSheet.create({
   },
   progressLabel: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#4B5563',
     fontWeight: '600',
   },
   progressPercent: {
     fontSize: 12,
-    color: '#0f172a',
+    color: '#111827',
     fontWeight: 'bold',
   },
   progressBarBg: {
@@ -340,26 +339,26 @@ const styles = StyleSheet.create({
   faultsTitle: {
     fontSize: 14,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
     marginBottom: 8,
   },
   faultRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F3F4F6',
     padding: 10,
     borderRadius: 8,
     marginBottom: 8,
   },
   faultName: {
     fontSize: 13,
-    color: '#1e293b',
+    color: '#111827',
     fontWeight: '500',
   },
   faultCost: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#4B5563',
     fontWeight: '700',
     marginTop: 2,
   },
@@ -376,7 +375,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   approvalButtonTextInactive: {
-    color: '#475569',
+    color: '#4B5563',
     fontSize: 12,
     fontWeight: 'bold',
   },
@@ -392,7 +391,7 @@ const styles = StyleSheet.create({
   totalLabel: {
     fontSize: 14,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
   },
   totalValue: {
     fontSize: 16,

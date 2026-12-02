@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet, ScrollView, TextInput, Pressable, KeyboardAvoidingView, Platform } from 'react-native';
-import { Text, View } from '@/components/Themed';
+import { StyleSheet, ScrollView, TextInput, Pressable, KeyboardAvoidingView, Platform, Text, View } from 'react-native';
 import { useRole } from '@/context/RoleContext';
 import { MessageSquare, Send, Sparkles, Wrench, ShoppingBag, Shield } from 'lucide-react-native';
 

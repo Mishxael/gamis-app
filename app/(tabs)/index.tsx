@@ -1,6 +1,5 @@
 import React from 'react';
-import { StyleSheet, ScrollView, Pressable, Image } from 'react-native';
-import { Text, View } from '@/components/Themed';
+import { StyleSheet, ScrollView, Pressable, Text, View } from 'react-native';
 import { useRole } from '@/context/RoleContext';
 import { Wrench, ShoppingBag, MessageSquare, ArrowRight, ShieldAlert, CheckCircle2, Cpu, Laptop, Sparkles } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
@@ -137,14 +136,14 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F3F4F6',
   },
   contentContainer: {
     padding: 16,
     paddingBottom: 40,
   },
   heroCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 20,
     shadowColor: '#000',
@@ -163,14 +162,14 @@ const styles = StyleSheet.create({
   heroSubtitle: {
     fontSize: 12,
     textTransform: 'uppercase',
-    color: '#64748b',
+    color: '#4B5563',
     fontWeight: '700',
     letterSpacing: 0.5,
   },
   heroTitle: {
     fontSize: 22,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
     marginTop: 2,
   },
   roleBadge: {
@@ -184,7 +183,7 @@ const styles = StyleSheet.create({
   },
   heroDesc: {
     fontSize: 14,
-    color: '#334155',
+    color: '#4B5563',
     lineHeight: 20,
     marginBottom: 16,
   },
@@ -204,7 +203,7 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   aiBanner: {
-    backgroundColor: '#f3e8ff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 18,
     marginBottom: 20,
@@ -219,12 +218,12 @@ const styles = StyleSheet.create({
   aiTitle: {
     fontSize: 16,
     fontWeight: 'bold',
-    color: '#6b21a8',
+    color: '#111827',
     marginLeft: 8,
   },
   aiText: {
     fontSize: 13,
-    color: '#581c87',
+    color: '#4B5563',
     lineHeight: 18,
     marginBottom: 12,
   },
@@ -243,12 +242,12 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
     marginBottom: 12,
     marginTop: 4,
   },
   card: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 16,
     marginBottom: 16,
@@ -265,11 +264,11 @@ const styles = StyleSheet.create({
   deviceTitle: {
     fontSize: 16,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
   },
   deviceSubtitle: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#4B5563',
     marginTop: 2,
   },
   statusBadge: {
@@ -305,7 +304,7 @@ const styles = StyleSheet.create({
   },
   progressText: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#4B5563',
     fontWeight: '500',
   },
   adminStatsGrid: {
@@ -315,7 +314,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   statCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     width: '48%',
     padding: 16,
     borderRadius: 14,
@@ -335,11 +334,11 @@ const styles = StyleSheet.create({
   },
   statLabel: {
     fontSize: 12,
-    color: '#64748b',
+    color: '#4B5563',
     fontWeight: '600',
   },
   promoCard: {
-    backgroundColor: '#fff7ed',
+    backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 16,
     flexDirection: 'row',
@@ -350,11 +349,11 @@ const styles = StyleSheet.create({
   promoTitle: {
     fontSize: 15,
     fontWeight: 'bold',
-    color: '#9a3412',
+    color: '#111827',
   },
   promoDesc: {
     fontSize: 12,
-    color: '#c2410c',
+    color: '#4B5563',
     marginTop: 2,
     lineHeight: 16,
   },
