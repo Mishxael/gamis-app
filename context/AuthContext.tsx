@@ -1,122 +1,63 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { Session, User } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
-import { useRouter, useSegments } from 'expo-router';
+import * as Linking from "expo-linking";
+import * as WebBrowser from "expo-web-browser";
+import type { ReactNode } from "react";
+import { Platform } from "react-native";
+import { supabase } from "../lib/supabase";
+import { RoleProvider, useRole as useBaseRole } from "./RoleContext";
 
-type Role = 'client' | 'admin';
-
-interface AuthContextType {
-  session: Session | null;
-  user: User | null;
-  profile: any | null;
-  role: Role;
-  isLoading: boolean;
-  setRole: (role: Role) => void;
-  toggleRole: () => void;
-  signOut: () => Promise<void>;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+WebBrowser.maybeCompleteAuthSession();
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
-  const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<any | null>(null);
-  const [role, setRole] = useState<Role>('client');
-  const [isLoading, setIsLoading] = useState(true);
-  
-  const router = useRouter();
-  const segments = useSegments();
-
-  useEffect(() => {
-    // Escuchar cambios de sesión
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session) {
-        fetchProfile(session.user.id);
-      } else {
-        setProfile(null);
-        setRole('client');
-      }
-      setIsLoading(false);
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, []);
-
-  const fetchProfile = async (userId: string) => {
-    try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single();
-
-      if (data) {
-        setProfile(data);
-        setRole(data.role as Role);
-      }
-    } catch (error) {
-      console.error('Error fetching profile:', error);
-    }
-  };
-
-  const toggleRole = () => {
-    // Solo permitir alternar si el perfil original es admin (para pruebas)
-    if (profile?.role === 'admin') {
-      setRole((prev) => (prev === 'client' ? 'admin' : 'client'));
-    }
-  };
-
-  const signOut = async () => {
-    await supabase.auth.signOut();
-    router.replace('/login');
-  };
-
-  // Lógica de redirección basada en auth
-  useEffect(() => {
-    if (isLoading) return;
-
-    const inAuthGroup = segments[0] === '(tabs)';
-    
-    if (!session && inAuthGroup) {
-      // Redirigir a login si no hay sesión y está en una ruta protegida
-      router.replace('/login');
-    } else if (session && !inAuthGroup) {
-      // Redirigir a tabs si hay sesión y está fuera (ej: en login)
-      router.replace('/(tabs)');
-    }
-  }, [session, segments, isLoading]);
-
-  return (
-    <AuthContext.Provider value={{ 
-      session, 
-      user, 
-      profile, 
-      role, 
-      isLoading, 
-      setRole, 
-      toggleRole, 
-      signOut 
-    }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <RoleProvider>{children}</RoleProvider>;
 }
 
 export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth debe ser usado dentro de un AuthProvider');
-  }
-  return context;
+  const base = useBaseRole();
+
+  const signInWithGoogle = async () => {
+    const redirectUrl = Linking.createURL("/(tabs)");
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: redirectUrl,
+        skipBrowserRedirect: Platform.OS !== "web",
+      },
+    });
+
+    if (error) throw error;
+
+    if (Platform.OS !== "web" && data?.url) {
+      const result = await WebBrowser.openAuthSessionAsync(
+        data.url,
+        redirectUrl,
+      );
+      if (result.type === "success" && result.url) {
+        const urlObj = new URL(result.url);
+        const hashParams = new URLSearchParams(urlObj.hash.replace(/^#/, ""));
+        const accessToken =
+          hashParams.get("access_token") ||
+          urlObj.searchParams.get("access_token");
+        const refreshToken =
+          hashParams.get("refresh_token") ||
+          urlObj.searchParams.get("refresh_token");
+
+        if (accessToken && refreshToken) {
+          await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+        }
+      }
+    }
+  };
+
+  return {
+    ...base,
+    user: base.session?.user ?? null,
+    signInWithGoogle,
+  };
 }
 
-// Mantener useRole para compatibilidad con componentes existentes
 export function useRole() {
-  const { role, setRole, toggleRole } = useAuth();
-  return { role, setRole, toggleRole };
+  return useAuth();
 }
