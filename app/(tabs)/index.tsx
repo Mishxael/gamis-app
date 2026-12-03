@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet, ScrollView, Pressable, Text, View } from 'react-native';
-import { useRole } from '@/context/RoleContext';
+import { useRole } from '@/context/AuthContext';
 import { Wrench, ShoppingBag, MessageSquare, ArrowRight, ShieldAlert, CheckCircle2, Cpu, Laptop, Sparkles } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 

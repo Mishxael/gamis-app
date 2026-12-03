@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StyleSheet, ScrollView, Pressable, Alert, Text, View } from 'react-native';
-import { useRole } from '@/context/RoleContext';
+import { useRole } from '@/context/AuthContext';
 import { ShoppingBag, Plus, Trash2, CheckCircle, Cpu, HardDrive, Monitor, Headphones } from 'lucide-react-native';
 
 interface Product {
@@ -69,8 +69,8 @@ export default function StoreScreen() {
           <Text style={styles.cartTitle}>🛒 Tu Carrito ({cart.length} ítems)</Text>
           {cart.map((item, index) => (
             <View key={index} style={styles.cartItemRow}>
-              <Text style={{ flex: 1, fontSize: 13, color: '#1e293b' }}>{item.name}</Text>
-              <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#0f172a', marginRight: 10 }}>${item.price.toFixed(2)}</Text>
+              <Text style={{ flex: 1, fontSize: 13, color: '#111827' }}>{item.name}</Text>
+              <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#111827', marginRight: 10 }}>${item.price.toFixed(2)}</Text>
               <Pressable onPress={() => removeFromCart(index)}>
                 <Trash2 size={16} color="#ef4444" />
               </Pressable>
@@ -119,14 +119,14 @@ export default function StoreScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F3F4F6',
   },
   contentContainer: {
     padding: 16,
     paddingBottom: 40,
   },
   headerBanner: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 18,
     flexDirection: 'row',
@@ -141,16 +141,16 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
   },
   headerDesc: {
     fontSize: 13,
-    color: '#64748b',
+    color: '#4B5563',
     marginTop: 2,
     lineHeight: 18,
   },
   adminAddButton: {
-    backgroundColor: '#0f172a',
+    backgroundColor: '#111827',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -165,17 +165,17 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   cartCard: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 16,
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: '#dbeafe',
+    borderColor: '#e2e8f0',
   },
   cartTitle: {
     fontSize: 16,
     fontWeight: 'bold',
-    color: '#1e40af',
+    color: '#111827',
     marginBottom: 10,
   },
   cartItemRow: {
@@ -183,7 +183,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 6,
     borderBottomWidth: 1,
-    borderBottomColor: '#dbeafe',
+    borderBottomColor: '#f1f5f9',
   },
   cartTotalRow: {
     flexDirection: 'row',
@@ -195,7 +195,7 @@ const styles = StyleSheet.create({
   cartTotalLabel: {
     fontSize: 15,
     fontWeight: 'bold',
-    color: '#1e3a8a',
+    color: '#111827',
   },
   cartTotalValue: {
     fontSize: 18,
@@ -218,7 +218,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
     marginBottom: 12,
   },
   grid: {
@@ -227,7 +227,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   productCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     width: '48%',
     borderRadius: 14,
     padding: 14,
@@ -241,7 +241,7 @@ const styles = StyleSheet.create({
   },
   productCategoryBadge: {
     alignSelf: 'flex-start',
-    backgroundColor: '#f1f5f9',
+    backgroundColor: '#F3F4F6',
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 6,
@@ -250,17 +250,17 @@ const styles = StyleSheet.create({
   productCategoryText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#475569',
+    color: '#4B5563',
   },
   productName: {
     fontSize: 14,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
     marginBottom: 4,
   },
   productDesc: {
     fontSize: 11,
-    color: '#64748b',
+    color: '#4B5563',
     lineHeight: 15,
     marginBottom: 12,
   },
@@ -277,7 +277,7 @@ const styles = StyleSheet.create({
   },
   productStock: {
     fontSize: 10,
-    color: '#64748b',
+    color: '#4B5563',
   },
   buyButton: {
     backgroundColor: '#3b82f6',

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StyleSheet, ScrollView, Pressable, Alert, Text, View } from 'react-native';
-import { useRole } from '@/context/RoleContext';
+import { useRole } from '@/context/AuthContext';
 import { Wrench, CheckCircle2, AlertTriangle, Clock, ShieldCheck, XCircle, Plus } from 'lucide-react-native';
 
 interface RepairTicket {

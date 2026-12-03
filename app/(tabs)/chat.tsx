@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StyleSheet, ScrollView, TextInput, Pressable, KeyboardAvoidingView, Platform, Text, View } from 'react-native';
-import { useRole } from '@/context/RoleContext';
+import { useRole } from '@/context/AuthContext';
 import { MessageSquare, Send, Sparkles, Wrench, ShoppingBag, Shield } from 'lucide-react-native';
 
 interface Message {
@@ -153,10 +153,10 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F3F4F6',
   },
   channelsContainer: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     paddingVertical: 10,
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 20,
-    backgroundColor: '#f1f5f9',
+    backgroundColor: '#F3F4F6',
     marginRight: 8,
   },
   channelTabActive: {
@@ -180,7 +180,7 @@ const styles = StyleSheet.create({
   channelTabText: {
     fontSize: 13,
     fontWeight: 'bold',
-    color: '#334155',
+    color: '#4B5563',
     marginLeft: 6,
   },
   channelTabTextActive: {
@@ -194,7 +194,7 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
   },
   messageBubble: {
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 14,
     marginBottom: 12,
@@ -207,19 +207,19 @@ const styles = StyleSheet.create({
   },
   myBubble: {
     alignSelf: 'flex-end',
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#dbeafe',
+    borderColor: '#e2e8f0',
   },
   aiBubble: {
     alignSelf: 'flex-start',
-    backgroundColor: '#f3e8ff',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#e9d5ff',
+    borderColor: '#e2e8f0',
   },
   otherBubble: {
     alignSelf: 'flex-start',
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
   },
   messageHeader: {
     flexDirection: 'row',
@@ -230,37 +230,37 @@ const styles = StyleSheet.create({
   messageSender: {
     fontSize: 12,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#111827',
   },
   messageTime: {
     fontSize: 10,
-    color: '#64748b',
+    color: '#4B5563',
     marginLeft: 8,
   },
   messageText: {
     fontSize: 14,
-    color: '#334155',
+    color: '#4B5563',
     lineHeight: 19,
   },
   aiText: {
-    color: '#581c87',
+    color: '#4B5563',
   },
   inputContainer: {
     flexDirection: 'row',
     padding: 12,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
     alignItems: 'center',
   },
   textInput: {
     flex: 1,
-    backgroundColor: '#f1f5f9',
+    backgroundColor: '#F3F4F6',
     borderRadius: 20,
     paddingHorizontal: 16,
     paddingVertical: 10,
     fontSize: 14,
-    color: '#0f172a',
+    color: '#111827',
     maxHeight: 100,
   },
   sendButton: {
