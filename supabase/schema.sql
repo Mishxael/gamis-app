@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS products (
   stock INTEGER DEFAULT 0,
   description TEXT,
   image_url TEXT,
+  is_active boolean NOT NULL DEFAULT true,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -90,6 +91,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   department TEXT CHECK (department IN ('ai', 'support', 'sales', 'owner')) NOT NULL,
   message_text TEXT NOT NULL,
   is_ai BOOLEAN DEFAULT false,
+  user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 

@@ -63,7 +63,7 @@ interface GeminiResponse {
 }
 
 const GEMINI_ENDPOINT =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
 
 const GEMINI_SYSTEM_INSTRUCTION =
   'Eres el técnico especialista del centro de reparación de PCs/laptops y tienda de componentes "Gamis". ' +
@@ -330,7 +330,7 @@ export default function ChatScreen() {
 
   // Enviar mensaje a IA Gamis (Gemini 2.5 Flash)
   const sendToGemini = async (trimmedText: string) => {
-    const apiKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY;
+    const apiKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY?.trim();
     if (!apiKey) {
       notify(
         "Falta API Key",
@@ -736,22 +736,25 @@ export default function ChatScreen() {
 
         {/* Sugerencias rápidas solo en IA Gamis al inicio */}
         {isAiChannel && aiMessages.length <= 1 && !sending && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.quickPromptsRow}
-          >
-            {AI_QUICK_PROMPTS.map((prompt) => (
-              <TouchableOpacity
-                key={prompt}
-                style={styles.quickPromptChip}
-                onPress={() => handleSend(prompt)}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.quickPromptText}>{prompt}</Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
+          <View style={styles.quickPromptsWrapper}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.quickPromptsScroll}
+              contentContainerStyle={styles.quickPromptsRow}
+            >
+              {AI_QUICK_PROMPTS.map((prompt) => (
+                <TouchableOpacity
+                  key={prompt}
+                  style={styles.quickPromptChip}
+                  onPress={() => handleSend(prompt)}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.quickPromptText}>{prompt}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
         )}
 
         {/* Barra de entrada de mensaje */}
@@ -1071,6 +1074,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 10,
     gap: 8,
+  },
+  quickPromptsWrapper: {
+    flexShrink: 0,
+    paddingTop: 6,
+    paddingBottom: 8,
+  },
+  quickPromptsScroll: {
+    flexGrow: 0,
   },
   quickPromptChip: {
     backgroundColor: "#FFFFFF",

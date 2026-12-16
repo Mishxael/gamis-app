@@ -165,10 +165,6 @@ export default function LoginScreen() {
             </>
           )}
         </TouchableOpacity>
-
-        <Text style={styles.redirectHint} selectable>
-          Redirect URI: {redirectTo}
-        </Text>
       </View>
     </SafeAreaView>
   );

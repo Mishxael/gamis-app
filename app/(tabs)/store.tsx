@@ -1,5 +1,7 @@
+import { useFocusEffect } from "expo-router";
 import {
   CheckCircle2,
+  ClipboardList,
   CreditCard,
   Landmark,
   Minus,
@@ -7,23 +9,16 @@ import {
   Plus,
   Receipt,
   Search,
-  ShieldCheck,
   ShoppingCart,
-  Tag,
-  Trash2,
-  Upload,
   X,
+  XCircle,
 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
-  KeyboardAvoidingView,
   Modal,
   Platform,
-  Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -31,38 +26,46 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useRole } from "../../context/RoleContext";
 import { supabase } from "../../lib/supabase";
-
-type PaymentMethod = "card_test" | "bank_transfer";
-
 interface Product {
   id: string;
   name: string;
-  description: string | null;
+  description: string;
   category: string;
   price: number;
   stock: number;
   is_active: boolean;
 }
 
-interface CartItem {
-  product: Product;
+interface OrderItem {
+  id: string;
+  name: string;
+  price: number;
   quantity: number;
 }
 
-interface DigitalReceipt {
-  orderCode: string;
-  methodTitle: string;
-  statusLabel: string;
-  dateFormatted: string;
-  items: { name: string; quantity: number; subtotal: number }[];
-  subtotal: number;
+interface StoreOrder {
+  id: string;
+  order_code: string;
+  user_id: string;
+  client_name: string;
+  client_email: string;
+  items: OrderItem[];
   total: number;
+  payment_method: "card" | "transfer";
+  receipt_reference: string;
+  status: "pending_verification" | "approved" | "rejected";
+  created_at: string;
 }
 
-const SUGGESTED_CATEGORIES = ["RAM", "SSD", "Pasta Térmica", "Periféricos"];
+const CATEGORIES = [
+  "Todos",
+  "Almacenamiento",
+  "Mantenimiento",
+  "Memorias",
+  "Periféricos",
+];
 
 function notify(title: string, message: string) {
   if (Platform.OS === "web") {
@@ -72,959 +75,823 @@ function notify(title: string, message: string) {
   }
 }
 
-function formatCurrency(value: number): string {
-  const safe = Number.isFinite(value) ? value : 0;
-  return `$${safe.toFixed(2)}`;
-}
-
-function normalizeText(value: string): string {
-  return value
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim();
-}
-
-function generateOrderCode(prefix: string): string {
-  const timePart = Date.now().toString(36).toUpperCase().slice(-5);
-  const randomPart = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `${prefix}-${timePart}-${randomPart}`;
-}
-
 export default function StoreScreen() {
   const { role } = useRole();
   const isAdmin = String(role || "").toLowerCase() === "admin";
 
   const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [selectedCategory, setSelectedCategory] = useState<string>("Todos");
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [orders, setOrders] = useState<StoreOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("Todos");
 
-  // Estado Cliente: Carrito y Pago Transparente
+  // Vista Admin: Catálogo vs Pedidos/Comprobantes
+  const [adminView, setAdminView] = useState<"catalog" | "orders">("catalog");
+
+  // Modal nuevo producto (Admin)
+  const [showAddProduct, setShowAddProduct] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+  const [newCategory, setNewCategory] = useState("Periféricos");
+  const [newPrice, setNewPrice] = useState("");
+  const [newStock, setNewStock] = useState("5");
+  const [savingProduct, setSavingProduct] = useState(false);
+
+  // Carrito y pago (Cliente)
   const [cart, setCart] = useState<Record<string, number>>({});
-  const [checkoutVisible, setCheckoutVisible] = useState<boolean>(false);
-  const [paymentMethod, setPaymentMethod] =
-    useState<PaymentMethod>("card_test");
-  const [processingPayment, setProcessingPayment] = useState<boolean>(false);
-  const [receipt, setReceipt] = useState<DigitalReceipt | null>(null);
+  const [showCheckout, setShowCheckout] = useState(false);
+  const [showMyOrders, setShowMyOrders] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<"card" | "transfer">(
+    "card",
+  );
+  const [receiptRef, setReceiptRef] = useState("");
+  const [processingOrder, setProcessingOrder] = useState(false);
+  const [completedOrder, setCompletedOrder] = useState<StoreOrder | null>(null);
 
-  // Estado Admin: Stock rápido y creación de producto
-  const [updatingStockId, setUpdatingStockId] = useState<string | null>(null);
-  const [addModalVisible, setAddModalVisible] = useState<boolean>(false);
-  const [newName, setNewName] = useState<string>("");
-  const [newCategory, setNewCategory] = useState<string>("RAM");
-  const [newDescription, setNewDescription] = useState<string>("");
-  const [newPrice, setNewPrice] = useState<string>("");
-  const [newStock, setNewStock] = useState<string>("1");
-  const [savingProduct, setSavingProduct] = useState<boolean>(false);
+  const loadData = useCallback(async () => {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const uid = session?.user?.id ?? null;
 
-  const fetchProducts = useCallback(
-    async (showLoader = false) => {
-      if (showLoader) setLoading(true);
-      try {
-        let query = supabase
-          .from("products")
-          .select("id, name, description, category, price, stock, is_active")
-          .order("name", { ascending: true });
+      const { data: prodData } = await supabase
+        .from("products")
+        .select("*")
+        .eq("is_active", true)
+        .order("created_at", { ascending: false });
+
+      setProducts(
+        (prodData ?? []).map((p) => ({
+          id: String(p.id),
+          name: String(p.name ?? ""),
+          description: String(p.description ?? ""),
+          category: String(p.category ?? "Periféricos"),
+          price: Number(p.price ?? 0),
+          stock: Number(p.stock ?? 0),
+          is_active: Boolean(p.is_active ?? true),
+        })),
+      );
+
+      if (uid) {
+        let ordQuery = supabase
+          .from("store_orders")
+          .select("*")
+          .order("created_at", { ascending: false });
 
         if (!isAdmin) {
-          query = query.eq("is_active", true);
+          ordQuery = ordQuery.eq("user_id", uid);
         }
 
-        const { data, error } = await query;
-
-        if (error) {
-          notify("Error al cargar productos", error.message);
-          return;
-        }
-
-        const normalized: Product[] = (data ?? []).map((row) => ({
-          id: String(row.id),
-          name: String(row.name ?? ""),
-          description: row.description ? String(row.description) : null,
-          category: String(row.category ?? "General").trim() || "General",
-          price: Number(row.price ?? 0),
-          stock: Number(row.stock ?? 0),
-          is_active: Boolean(row.is_active),
-        }));
-
-        setProducts(normalized);
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+        const { data: ordData } = await ordQuery;
+        setOrders(
+          (ordData ?? []).map((o) => ({
+            id: String(o.id),
+            order_code: String(o.order_code ?? ""),
+            user_id: String(o.user_id ?? ""),
+            client_name: String(o.client_name ?? "Cliente"),
+            client_email: String(o.client_email ?? ""),
+            items: Array.isArray(o.items) ? o.items : [],
+            total: Number(o.total ?? 0),
+            payment_method:
+              o.payment_method === "transfer" ? "transfer" : "card",
+            receipt_reference: String(o.receipt_reference ?? ""),
+            status:
+              (o.status as StoreOrder["status"]) || "pending_verification",
+            created_at: String(o.created_at ?? new Date().toISOString()),
+          })),
+        );
       }
-    },
-    [isAdmin],
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData]),
   );
 
   useEffect(() => {
-    fetchProducts(true);
-  }, [fetchProducts]);
+    const sub = supabase
+      .channel("store-realtime-sync")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "products" },
+        () => loadData(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "store_orders" },
+        () => loadData(),
+      )
+      .subscribe();
 
-  const handleRefresh = useCallback(() => {
-    setRefreshing(true);
-    fetchProducts(false);
-  }, [fetchProducts]);
+    return () => {
+      supabase.removeChannel(sub);
+    };
+  }, [loadData]);
 
-  // Categorías dinámicas ("Todos" + disponibles en la tabla)
-  const availableCategories = useMemo(() => {
-    const uniqueSet = new Set<string>();
-    for (const product of products) {
-      if (product.category.trim()) {
-        uniqueSet.add(product.category.trim());
-      }
-    }
-    const sorted = Array.from(uniqueSet).sort((a, b) => a.localeCompare(b));
-    return ["Todos", ...sorted];
-  }, [products]);
-
-  useEffect(() => {
-    if (!availableCategories.includes(selectedCategory)) {
-      setSelectedCategory("Todos");
-    }
-  }, [availableCategories, selectedCategory]);
-
-  const visibleProducts = useMemo(() => {
-    return products.filter((product) => {
-      if (!isAdmin && !product.is_active) return false;
-      if (
-        selectedCategory !== "Todos" &&
-        product.category !== selectedCategory
-      ) {
-        return false;
-      }
-
-      if (searchQuery.trim()) {
-        const q = normalizeText(searchQuery);
-        const matchName = normalizeText(product.name).includes(q);
-        const matchDesc = normalizeText(product.description ?? "").includes(q);
-        const matchCat = normalizeText(product.category).includes(q);
-        return matchName || matchDesc || matchCat;
-      }
-
-      return true;
+  const filteredProducts = useMemo(() => {
+    return products.filter((p) => {
+      const matchesCat =
+        selectedCategory === "Todos" || p.category === selectedCategory;
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q);
+      return matchesCat && matchesSearch;
     });
-  }, [products, isAdmin, selectedCategory, searchQuery]);
+  }, [products, search, selectedCategory]);
 
-  // Cálculos del carrito
-  const cartItems: CartItem[] = useMemo(() => {
-    const items: CartItem[] = [];
-    for (const product of products) {
-      const qty = cart[product.id] ?? 0;
-      if (qty > 0) {
-        items.push({ product, quantity: Math.min(qty, product.stock) });
-      }
-    }
-    return items.filter((item) => item.quantity > 0);
-  }, [products, cart]);
+  const cartItems = useMemo(() => {
+    return Object.entries(cart)
+      .map(([id, qty]) => {
+        const prod = products.find((p) => p.id === id);
+        if (!prod || qty <= 0) return null;
+        return {
+          id: prod.id,
+          name: prod.name,
+          price: prod.price,
+          quantity: Math.min(qty, prod.stock),
+        };
+      })
+      .filter((item): item is OrderItem => item !== null);
+  }, [cart, products]);
 
-  const cartCount = useMemo(
-    () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
-    [cartItems],
+  const cartCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
+  const cartTotal = cartItems.reduce(
+    (acc, item) => acc + item.price * item.quantity,
+    0,
   );
 
-  const cartSubtotal = useMemo(
-    () =>
-      cartItems.reduce(
-        (sum, item) => sum + item.product.price * item.quantity,
-        0,
-      ),
-    [cartItems],
-  );
+  const pendingOrdersCount = orders.filter(
+    (o) => o.status === "pending_verification",
+  ).length;
 
-  const cartTotal = cartSubtotal;
-
-  // Acciones Cliente: Carrito con validación de stock
-  const handleAddToCart = (product: Product) => {
-    if (product.stock <= 0) {
-      notify("Sin stock", "Este producto se encuentra agotado.");
-      return;
-    }
-
-    setCart((prev) => {
-      const currentQty = prev[product.id] ?? 0;
-      if (currentQty >= product.stock) {
-        notify(
-          "Stock insuficiente",
-          `Solo hay ${product.stock} ${product.stock === 1 ? "unidad disponible" : "unidades disponibles"}.`,
-        );
-        return prev;
-      }
-      return { ...prev, [product.id]: currentQty + 1 };
-    });
+  const updateStock = async (product: Product, delta: number) => {
+    const nextStock = Math.max(0, product.stock + delta);
+    await supabase
+      .from("products")
+      .update({ stock: nextStock })
+      .eq("id", product.id);
+    loadData();
   };
 
-  const handleUpdateCartQty = (product: Product, delta: number) => {
-    setCart((prev) => {
-      const currentQty = prev[product.id] ?? 0;
-      const nextQty = currentQty + delta;
-
-      if (nextQty <= 0) {
-        const next = { ...prev };
-        delete next[product.id];
-        return next;
-      }
-
-      if (nextQty > product.stock) {
-        notify(
-          "Stock máximo alcanzado",
-          `Solo hay ${product.stock} ${product.stock === 1 ? "unidad disponible" : "unidades disponibles"}.`,
-        );
-        return prev;
-      }
-
-      return { ...prev, [product.id]: nextQty };
-    });
-  };
-
-  const handleRemoveFromCart = (productId: string) => {
-    setCart((prev) => {
-      const next = { ...prev };
-      delete next[productId];
-      return next;
-    });
-  };
-
-  const openCheckoutModal = () => {
-    setReceipt(null);
-    setPaymentMethod("card_test");
-    setCheckoutVisible(true);
-  };
-
-  // Procesar Pago Transparente
-  const handleConfirmPayment = async () => {
-    if (cartItems.length === 0) return;
-
-    // Validar stock antes de confirmar
-    for (const item of cartItems) {
-      if (item.quantity > item.product.stock) {
-        notify(
-          "Stock actualizado",
-          `No hay suficiente stock para "${item.product.name}". Disponible: ${item.product.stock}.`,
-        );
-        return;
-      }
-    }
-
-    setProcessingPayment(true);
-    try {
-      for (const item of cartItems) {
-        const nextStock = Math.max(0, item.product.stock - item.quantity);
-        const { error } = await supabase
-          .from("products")
-          .update({ stock: nextStock })
-          .eq("id", item.product.id);
-
-        if (error) {
-          throw new Error(error.message);
-        }
-      }
-
-      const isCardTest = paymentMethod === "card_test";
-      const generatedReceipt: DigitalReceipt = {
-        orderCode: generateOrderCode(isCardTest ? "ORD-CARD" : "ORD-TRF"),
-        methodTitle: isCardTest
-          ? "Tarjeta (Modo Prueba)"
-          : "Transferencia Bancaria Gamis",
-        statusLabel: isCardTest
-          ? "Pago aprobado en Modo Prueba"
-          : "Comprobante enviado · En verificación",
-        dateFormatted: new Date().toLocaleString(),
-        items: cartItems.map((i) => ({
-          name: i.product.name,
-          quantity: i.quantity,
-          subtotal: i.product.price * i.quantity,
-        })),
-        subtotal: cartSubtotal,
-        total: cartTotal,
-      };
-
-      setCart({});
-      setReceipt(generatedReceipt);
-      await fetchProducts(false);
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : "No se pudo completar la operación.";
-      notify("Error al procesar el pago", message);
-    } finally {
-      setProcessingPayment(false);
-    }
-  };
-
-  // Acciones Admin: Ajustar stock rápido (- / +)
-  const handleAdjustStock = async (product: Product, delta: number) => {
-    const nextStock = product.stock + delta;
-    if (nextStock < 0) return;
-
-    setUpdatingStockId(product.id);
-    try {
-      const { error } = await supabase
-        .from("products")
-        .update({ stock: nextStock })
-        .eq("id", product.id);
-
-      if (error) {
-        notify("Error al actualizar stock", error.message);
-        return;
-      }
-
-      setProducts((prev) =>
-        prev.map((item) =>
-          item.id === product.id ? { ...item, stock: nextStock } : item,
-        ),
-      );
-    } finally {
-      setUpdatingStockId(null);
-    }
-  };
-
-  // Acciones Admin: Registrar nuevo producto
   const handleCreateProduct = async () => {
-    if (!newName.trim()) {
-      notify("Campo requerido", "Ingresa el nombre del producto.");
+    if (!newName.trim() || !newPrice.trim()) {
+      notify("Datos incompletos", "Ingresa al menos el nombre y el precio.");
       return;
     }
-
-    if (!newCategory.trim()) {
-      notify("Campo requerido", "Selecciona o escribe una categoría.");
-      return;
-    }
-
-    const parsedPrice = parseFloat(newPrice.replace(",", "."));
-    if (Number.isNaN(parsedPrice) || parsedPrice < 0) {
-      notify(
-        "Precio inválido",
-        "Ingresa un precio numérico válido (ej. 49.99).",
-      );
-      return;
-    }
-
-    const parsedStock = parseInt(newStock, 10);
-    if (Number.isNaN(parsedStock) || parsedStock < 0) {
-      notify(
-        "Stock inválido",
-        "Ingresa una cantidad entera mayor o igual a 0.",
-      );
-      return;
-    }
-
     setSavingProduct(true);
     try {
       const { error } = await supabase.from("products").insert({
         name: newName.trim(),
-        category: newCategory.trim(),
-        description: newDescription.trim() || null,
-        price: parsedPrice,
-        stock: parsedStock,
+        description: newDesc.trim() || "Componente disponible en Gamis.",
+        category: newCategory,
+        price: Number(newPrice) || 0,
+        stock: Math.max(0, parseInt(newStock, 10) || 0),
         is_active: true,
       });
-
       if (error) {
-        notify("Error al crear producto", error.message);
+        notify("Error al guardar", error.message);
         return;
       }
-
-      setAddModalVisible(false);
       setNewName("");
-      setNewCategory("RAM");
-      setNewDescription("");
+      setNewDesc("");
       setNewPrice("");
-      setNewStock("1");
-      await fetchProducts(false);
+      setNewStock("5");
+      setShowAddProduct(false);
+      loadData();
     } finally {
       setSavingProduct(false);
     }
   };
 
-  const renderProductCard = ({ item }: { item: Product }) => {
-    const inCartQty = cart[item.id] ?? 0;
-    const isOutOfStock = item.stock <= 0;
-    const isUpdatingStock = updatingStockId === item.id;
+  const handleConfirmCheckout = async () => {
+    if (cartItems.length === 0) return;
 
-    return (
-      <View style={styles.card}>
-        <View style={styles.cardTopRow}>
-          <View style={styles.categoryTag}>
-            <Tag size={14} color="#2563EB" />
-            <Text style={styles.categoryTagText}>{item.category}</Text>
-          </View>
+    if (paymentMethod === "transfer" && !receiptRef.trim()) {
+      notify(
+        "Falta comprobante",
+        "Ingresa el número de comprobante o referencia de tu transferencia bancaria.",
+      );
+      return;
+    }
 
-          <View style={styles.badgesRight}>
-            {isAdmin && !item.is_active && (
-              <View style={styles.inactiveBadge}>
-                <Text style={styles.inactiveBadgeText}>Inactivo</Text>
-              </View>
-            )}
-            <View
-              style={[
-                styles.stockBadge,
-                isOutOfStock ? styles.stockBadgeEmpty : styles.stockBadgeOk,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.stockBadgeText,
-                  isOutOfStock
-                    ? styles.stockBadgeTextEmpty
-                    : styles.stockBadgeTextOk,
-                ]}
-              >
-                {isOutOfStock ? "Agotado" : `${item.stock} en stock`}
-              </Text>
-            </View>
-          </View>
-        </View>
+    setProcessingOrder(true);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const uid = session?.user?.id;
+      if (!uid) {
+        notify("Sesión requerida", "Inicia sesión para completar el pedido.");
+        return;
+      }
 
-        <Text style={styles.productTitle}>{item.name}</Text>
+      const clientName =
+        session.user.user_metadata?.full_name ||
+        session.user.email?.split("@")[0] ||
+        "Cliente";
+      const clientEmail = session.user.email ?? "";
 
-        {!!item.description && (
-          <Text style={styles.productDescription} numberOfLines={2}>
-            {item.description}
-          </Text>
-        )}
+      const prefix = paymentMethod === "card" ? "ORD-CARD" : "ORD-TRF";
+      const code = `${prefix}-${Math.random()
+        .toString(36)
+        .substring(2, 7)
+        .toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-        <View style={styles.cardBottomRow}>
-          <Text style={styles.productPrice}>{formatCurrency(item.price)}</Text>
+      const status: StoreOrder["status"] =
+        paymentMethod === "card" ? "approved" : "pending_verification";
 
-          {isAdmin ? (
-            <View style={styles.adminStockControls}>
-              <TouchableOpacity
-                style={[
-                  styles.stockStepBtn,
-                  (item.stock <= 0 || isUpdatingStock) && styles.disabledBtn,
-                ]}
-                onPress={() => handleAdjustStock(item, -1)}
-                disabled={item.stock <= 0 || isUpdatingStock}
-                accessibilityLabel="Disminuir stock"
-              >
-                <Minus size={16} color="#111827" />
-              </TouchableOpacity>
+      const { data: insertedOrder, error } = await supabase
+        .from("store_orders")
+        .insert({
+          order_code: code,
+          user_id: uid,
+          client_name: clientName,
+          client_email: clientEmail,
+          items: cartItems,
+          total: cartTotal,
+          payment_method: paymentMethod,
+          receipt_reference:
+            paymentMethod === "transfer" ? receiptRef.trim() : "VISA •••• 4242",
+          status,
+        })
+        .select("*")
+        .single();
 
-              <View style={styles.stockValueBox}>
-                {isUpdatingStock ? (
-                  <ActivityIndicator size="small" color="#2563EB" />
-                ) : (
-                  <Text style={styles.stockValueText}>{item.stock}</Text>
-                )}
-              </View>
+      if (error) {
+        notify("Error al registrar compra", error.message);
+        return;
+      }
 
-              <TouchableOpacity
-                style={[
-                  styles.stockStepBtn,
-                  isUpdatingStock && styles.disabledBtn,
-                ]}
-                onPress={() => handleAdjustStock(item, 1)}
-                disabled={isUpdatingStock}
-                accessibilityLabel="Aumentar stock"
-              >
-                <Plus size={16} color="#111827" />
-              </TouchableOpacity>
-            </View>
-          ) : inCartQty > 0 ? (
-            <View style={styles.cartQtyStepper}>
-              <TouchableOpacity
-                style={styles.qtyStepperBtn}
-                onPress={() => handleUpdateCartQty(item, -1)}
-              >
-                <Minus size={16} color="#111827" />
-              </TouchableOpacity>
-              <Text style={styles.qtyStepperValue}>{inCartQty}</Text>
-              <TouchableOpacity
-                style={[
-                  styles.qtyStepperBtn,
-                  inCartQty >= item.stock && styles.disabledBtn,
-                ]}
-                onPress={() => handleUpdateCartQty(item, 1)}
-                disabled={inCartQty >= item.stock}
-              >
-                <Plus size={16} color="#111827" />
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <TouchableOpacity
-              style={[styles.addToCartBtn, isOutOfStock && styles.disabledBtn]}
-              onPress={() => handleAddToCart(item)}
-              disabled={isOutOfStock}
-              activeOpacity={0.85}
-            >
-              <ShoppingCart size={16} color="#FFFFFF" />
-              <Text style={styles.addToCartBtnText}>Agregar</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      </View>
-    );
+      // Descontar stock de cada producto comprado
+      for (const item of cartItems) {
+        const prod = products.find((p) => p.id === item.id);
+        if (prod) {
+          await supabase
+            .from("products")
+            .update({ stock: Math.max(0, prod.stock - item.quantity) })
+            .eq("id", prod.id);
+        }
+      }
+
+      setCart({});
+      setReceiptRef("");
+      setCompletedOrder({
+        id: String(insertedOrder.id),
+        order_code: code,
+        user_id: uid,
+        client_name: clientName,
+        client_email: clientEmail,
+        items: cartItems,
+        total: cartTotal,
+        payment_method: paymentMethod,
+        receipt_reference:
+          paymentMethod === "transfer" ? receiptRef.trim() : "VISA •••• 4242",
+        status,
+        created_at: new Date().toISOString(),
+      });
+      loadData();
+    } finally {
+      setProcessingOrder(false);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    newStatus: "approved" | "rejected",
+  ) => {
+    const { error } = await supabase
+      .from("store_orders")
+      .update({ status: newStatus })
+      .eq("id", orderId);
+
+    if (error) {
+      notify("Error al actualizar pedido", error.message);
+      return;
+    }
+    loadData();
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={["top"]}>
-      {/* Encabezado */}
-      <View style={styles.header}>
-        <View style={styles.headerTextContainer}>
-          <Text style={styles.headerTitle}>
-            {isAdmin ? "Gestión de Tienda" : "Tienda Gamis"}
-          </Text>
-          <Text style={styles.headerSubtitle}>
-            {isAdmin
-              ? `${products.length} productos registrados`
-              : "Hardware, repuestos y accesorios disponibles"}
-          </Text>
-        </View>
-
-        {isAdmin ? (
-          <TouchableOpacity
-            style={styles.primaryActionBtn}
-            onPress={() => setAddModalVisible(true)}
-            activeOpacity={0.85}
-          >
-            <Plus size={18} color="#FFFFFF" />
-            <Text style={styles.primaryActionBtnText}>Producto</Text>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity
-            style={styles.cartHeaderBtn}
-            onPress={openCheckoutModal}
-            activeOpacity={0.85}
-          >
-            <ShoppingCart size={20} color="#111827" />
-            {cartCount > 0 && (
-              <View style={styles.cartBadge}>
-                <Text style={styles.cartBadgeText}>{cartCount}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
-        )}
-      </View>
-
-      {/* Buscador */}
-      <View style={styles.searchWrapper}>
-        <View style={styles.searchBox}>
-          <Search size={18} color="#4B5563" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Buscar producto o categoría..."
-            placeholderTextColor="#6B7280"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery("")}>
-              <X size={18} color="#4B5563" />
-            </TouchableOpacity>
-          )}
-        </View>
-      </View>
-
-      {/* Filtros horizontales por categoría */}
-      <View style={styles.categoriesWrapper}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.categoriesContent}
-        >
-          {availableCategories.map((category) => {
-            const active = selectedCategory === category;
-            return (
-              <TouchableOpacity
-                key={category}
-                style={[
-                  styles.categoryChip,
-                  active && styles.categoryChipActive,
-                ]}
-                onPress={() => setSelectedCategory(category)}
-                activeOpacity={0.85}
-              >
-                <Text
-                  style={[
-                    styles.categoryChipText,
-                    active && styles.categoryChipTextActive,
-                  ]}
-                >
-                  {category}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      {/* Listado de productos */}
-      {loading ? (
-        <View style={styles.centerState}>
-          <ActivityIndicator size="large" color="#2563EB" />
-          <Text style={styles.centerStateSubtitle}>Cargando productos...</Text>
-        </View>
-      ) : (
-        <FlatList
-          data={visibleProducts}
-          keyExtractor={(item) => item.id}
-          renderItem={renderProductCard}
-          contentContainerStyle={[
-            styles.listContent,
-            !isAdmin && cartCount > 0 && styles.listContentWithCartBar,
-          ]}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor="#2563EB"
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.centerState}>
-              <Package size={46} color="#9CA3AF" />
-              <Text style={styles.centerStateTitle}>
-                No hay productos para mostrar
-              </Text>
-              <Text style={styles.centerStateSubtitle}>
-                {isAdmin
-                  ? 'Presiona "+ Producto" para registrar el primer artículo.'
-                  : "Prueba seleccionando otra categoría o limpiando tu búsqueda."}
-              </Text>
-            </View>
-          }
-        />
-      )}
-
-      {/* Barra flotante de Carrito (Cliente) */}
-      {!isAdmin && cartCount > 0 && (
-        <View style={styles.floatingCartBar}>
+    <View style={styles.container}>
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.headerRow}>
           <View>
-            <Text style={styles.floatingCartLabel}>
-              {cartCount} {cartCount === 1 ? "producto" : "productos"}
+            <Text style={styles.title}>
+              {isAdmin ? "Gestión de Tienda" : "Tienda Gamis"}
             </Text>
-            <Text style={styles.floatingCartTotal}>
-              {formatCurrency(cartTotal)}
+            <Text style={styles.subtitle}>
+              {isAdmin
+                ? `${products.length} productos · ${pendingOrdersCount} comprobante(s) por verificar`
+                : "Hardware, repuestos y accesorios disponibles"}
             </Text>
           </View>
 
-          <TouchableOpacity
-            style={styles.checkoutTriggerBtn}
-            onPress={openCheckoutModal}
-            activeOpacity={0.85}
-          >
-            <ShieldCheck size={18} color="#FFFFFF" />
-            <Text style={styles.checkoutTriggerBtnText}>Pagar ahora</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+          {isAdmin ? (
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={() => setShowAddProduct(true)}
+            >
+              <Plus size={16} color="#FFFFFF" />
+              <Text style={styles.primaryBtnText}>Producto</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.clientHeaderActions}>
+              <TouchableOpacity
+                style={styles.ordersIconBtn}
+                onPress={() => setShowMyOrders(true)}
+              >
+                <ClipboardList size={18} color="#2563EB" />
+                {orders.length > 0 && (
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{orders.length}</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
 
-      {/* MODAL CLIENTE: Pago Transparente y Comprobante Digital */}
-      <Modal
-        visible={checkoutVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setCheckoutVisible(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
-              <View style={styles.modalTitleRow}>
-                <Receipt size={20} color="#111827" />
-                <Text style={styles.modalTitle}>
-                  {receipt ? "Comprobante Digital" : "Pago Transparente"}
-                </Text>
-              </View>
-              <Pressable onPress={() => setCheckoutVisible(false)}>
-                <X size={24} color="#4B5563" />
-              </Pressable>
+              <TouchableOpacity
+                style={styles.cartIconBtn}
+                onPress={() => {
+                  setCompletedOrder(null);
+                  setShowCheckout(true);
+                }}
+              >
+                <ShoppingCart size={18} color="#111827" />
+                {cartCount > 0 && (
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{cartCount}</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
             </View>
+          )}
+        </View>
 
-            {receipt ? (
-              <ScrollView showsVerticalScrollIndicator={false}>
-                <View style={styles.receiptBox}>
-                  <View style={styles.receiptIconCircle}>
-                    <CheckCircle2 size={36} color="#059669" />
-                  </View>
-                  <Text style={styles.receiptHeading}>
-                    {receipt.statusLabel}
-                  </Text>
-                  <Text style={styles.receiptSubheading}>
-                    {receipt.methodTitle}
-                  </Text>
+        {isAdmin && (
+          <View style={styles.segmentRow}>
+            <TouchableOpacity
+              style={[
+                styles.segmentBtn,
+                adminView === "catalog" && styles.segmentBtnActive,
+              ]}
+              onPress={() => setAdminView("catalog")}
+            >
+              <Package
+                size={15}
+                color={adminView === "catalog" ? "#FFFFFF" : "#4B5563"}
+              />
+              <Text
+                style={[
+                  styles.segmentText,
+                  adminView === "catalog" && styles.segmentTextActive,
+                ]}
+              >
+                Catálogo ({products.length})
+              </Text>
+            </TouchableOpacity>
 
-                  <View style={styles.orderCodeBanner}>
-                    <Text style={styles.orderCodeLabel}>CÓDIGO DE ORDEN</Text>
-                    <Text style={styles.orderCodeValue}>
-                      {receipt.orderCode}
-                    </Text>
-                  </View>
+            <TouchableOpacity
+              style={[
+                styles.segmentBtn,
+                adminView === "orders" && styles.segmentBtnActive,
+              ]}
+              onPress={() => setAdminView("orders")}
+            >
+              <Receipt
+                size={15}
+                color={adminView === "orders" ? "#FFFFFF" : "#4B5563"}
+              />
+              <Text
+                style={[
+                  styles.segmentText,
+                  adminView === "orders" && styles.segmentTextActive,
+                ]}
+              >
+                Pedidos y Comprobantes ({pendingOrdersCount})
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
-                  <View style={styles.receiptDivider} />
-
-                  <View style={styles.receiptMetaRow}>
-                    <Text style={styles.receiptMetaLabel}>Fecha</Text>
-                    <Text style={styles.receiptMetaValue}>
-                      {receipt.dateFormatted}
-                    </Text>
-                  </View>
-
-                  <View style={styles.receiptDivider} />
-
-                  {receipt.items.map((line, index) => (
-                    <View
-                      key={`${line.name}-${index}`}
-                      style={styles.receiptItemRow}
-                    >
-                      <Text style={styles.receiptItemName} numberOfLines={1}>
-                        {line.quantity}x {line.name}
-                      </Text>
-                      <Text style={styles.receiptItemPrice}>
-                        {formatCurrency(line.subtotal)}
-                      </Text>
-                    </View>
-                  ))}
-
-                  <View style={styles.receiptDivider} />
-
-                  <View style={styles.receiptMetaRow}>
-                    <Text style={styles.receiptMetaLabel}>Subtotal</Text>
-                    <Text style={styles.receiptMetaValue}>
-                      {formatCurrency(receipt.subtotal)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.receiptTotalRow}>
-                    <Text style={styles.receiptTotalLabel}>Total</Text>
-                    <Text style={styles.receiptTotalValue}>
-                      {formatCurrency(receipt.total)}
-                    </Text>
-                  </View>
-                </View>
-
-                <TouchableOpacity
-                  style={styles.submitBtn}
-                  onPress={() => {
-                    setReceipt(null);
-                    setCheckoutVisible(false);
-                  }}
-                >
-                  <Text style={styles.submitBtnText}>Volver a la tienda</Text>
-                </TouchableOpacity>
-              </ScrollView>
-            ) : cartItems.length === 0 ? (
-              <View style={styles.emptyCartModal}>
-                <ShoppingCart size={44} color="#9CA3AF" />
-                <Text style={styles.centerStateTitle}>
-                  Tu carrito está vacío
-                </Text>
-                <Text style={styles.centerStateSubtitle}>
-                  Agrega productos desde la tienda para iniciar tu compra.
+        {isAdmin && adminView === "orders" ? (
+          <View style={{ gap: 12 }}>
+            {orders.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Receipt size={32} color="#9CA3AF" />
+                <Text style={styles.emptyTitle}>Sin pedidos registrados</Text>
+                <Text style={styles.emptySub}>
+                  Aquí aparecerán las compras y comprobantes enviados por los
+                  clientes.
                 </Text>
               </View>
             ) : (
-              <ScrollView showsVerticalScrollIndicator={false}>
-                <Text style={styles.sectionHeading}>Desglose del pedido</Text>
-                <View style={styles.summaryCard}>
-                  {cartItems.map(({ product, quantity }) => (
-                    <View key={product.id} style={styles.checkoutItemRow}>
-                      <View style={styles.checkoutItemInfo}>
+              orders.map((ord) => {
+                const isPending = ord.status === "pending_verification";
+                const isApproved = ord.status === "approved";
+                return (
+                  <View key={ord.id} style={styles.orderCard}>
+                    <View style={styles.orderTopRow}>
+                      <Text style={styles.orderCode}>{ord.order_code}</Text>
+                      <View
+                        style={[
+                          styles.statusPill,
+                          isApproved
+                            ? styles.statusApproved
+                            : isPending
+                              ? styles.statusPending
+                              : styles.statusRejected,
+                        ]}
+                      >
                         <Text
-                          style={styles.checkoutItemTitle}
-                          numberOfLines={1}
+                          style={[
+                            styles.statusPillText,
+                            isApproved
+                              ? { color: "#047857" }
+                              : isPending
+                                ? { color: "#B45309" }
+                                : { color: "#B91C1C" },
+                          ]}
                         >
-                          {product.name}
-                        </Text>
-                        <Text style={styles.checkoutItemSub}>
-                          {formatCurrency(product.price)} c/u · Disp:{" "}
-                          {product.stock}
+                          {isApproved
+                            ? "Aprobado"
+                            : isPending
+                              ? "Por verificar"
+                              : "Rechazado"}
                         </Text>
                       </View>
+                    </View>
 
-                      <View style={styles.checkoutItemActions}>
+                    <Text style={styles.orderClient}>
+                      Cliente: {ord.client_name} ({ord.client_email})
+                    </Text>
+                    <Text style={styles.orderMeta}>
+                      Método:{" "}
+                      {ord.payment_method === "transfer"
+                        ? "Transferencia Bancaria"
+                        : "Tarjeta"}{" "}
+                      · Comprobante: {ord.receipt_reference || "N/A"}
+                    </Text>
+
+                    <View style={styles.orderItemsBox}>
+                      {ord.items.map((it, idx) => (
+                        <Text key={idx} style={styles.orderItemLine}>
+                          • {it.quantity}x {it.name} — $
+                          {(it.price * it.quantity).toFixed(2)}
+                        </Text>
+                      ))}
+                      <Text style={styles.orderTotalLine}>
+                        Total: ${ord.total.toFixed(2)} USD
+                      </Text>
+                    </View>
+
+                    {isPending && (
+                      <View style={styles.orderActionsRow}>
                         <TouchableOpacity
-                          style={styles.miniStepBtn}
-                          onPress={() => handleUpdateCartQty(product, -1)}
+                          style={styles.approveOrderBtn}
+                          onPress={() =>
+                            handleUpdateOrderStatus(ord.id, "approved")
+                          }
                         >
-                          <Minus size={14} color="#111827" />
+                          <CheckCircle2 size={16} color="#FFFFFF" />
+                          <Text style={styles.approveOrderText}>
+                            Aprobar Compra
+                          </Text>
                         </TouchableOpacity>
-                        <Text style={styles.miniStepQty}>{quantity}</Text>
+
+                        <TouchableOpacity
+                          style={styles.rejectOrderBtn}
+                          onPress={() =>
+                            handleUpdateOrderStatus(ord.id, "rejected")
+                          }
+                        >
+                          <XCircle size={16} color="#DC2626" />
+                          <Text style={styles.rejectOrderText}>Rechazar</Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                );
+              })
+            )}
+          </View>
+        ) : (
+          <>
+            <View style={styles.searchBox}>
+              <Search size={17} color="#6B7280" />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Buscar producto o categoría..."
+                placeholderTextColor="#6B7280"
+                value={search}
+                onChangeText={setSearch}
+              />
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.catsRow}
+            >
+              {CATEGORIES.map((cat) => {
+                const active = cat === selectedCategory;
+                return (
+                  <TouchableOpacity
+                    key={cat}
+                    style={[styles.catChip, active && styles.catChipActive]}
+                    onPress={() => setSelectedCategory(cat)}
+                  >
+                    <Text
+                      style={[
+                        styles.catChipText,
+                        active && styles.catChipTextActive,
+                      ]}
+                    >
+                      {cat}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {loading ? (
+              <ActivityIndicator
+                size="large"
+                color="#2563EB"
+                style={{ marginTop: 28 }}
+              />
+            ) : (
+              filteredProducts.map((prod) => {
+                const qtyInCart = cart[prod.id] ?? 0;
+                const outOfStock = prod.stock <= 0;
+                return (
+                  <View key={prod.id} style={styles.productCard}>
+                    <View style={styles.prodTopRow}>
+                      <View style={styles.catBadge}>
+                        <Text style={styles.catBadgeText}>{prod.category}</Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.stockBadge,
+                          outOfStock && { backgroundColor: "#FEE2E2" },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.stockBadgeText,
+                            outOfStock && { color: "#DC2626" },
+                          ]}
+                        >
+                          {outOfStock ? "Agotado" : `${prod.stock} en stock`}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.prodName}>{prod.name}</Text>
+                    <Text style={styles.prodDesc}>{prod.description}</Text>
+
+                    <View style={styles.prodBottomRow}>
+                      <Text style={styles.prodPrice}>
+                        ${prod.price.toFixed(2)}
+                      </Text>
+
+                      {isAdmin ? (
+                        <View style={styles.qtyControl}>
+                          <TouchableOpacity
+                            style={styles.qtyBtn}
+                            onPress={() => updateStock(prod, -1)}
+                          >
+                            <Minus size={15} color="#111827" />
+                          </TouchableOpacity>
+                          <Text style={styles.qtyValue}>{prod.stock}</Text>
+                          <TouchableOpacity
+                            style={styles.qtyBtn}
+                            onPress={() => updateStock(prod, 1)}
+                          >
+                            <Plus size={15} color="#111827" />
+                          </TouchableOpacity>
+                        </View>
+                      ) : qtyInCart > 0 ? (
+                        <View style={styles.qtyControl}>
+                          <TouchableOpacity
+                            style={styles.qtyBtn}
+                            onPress={() =>
+                              setCart((prev) => {
+                                const next = (prev[prod.id] ?? 0) - 1;
+                                const copy = { ...prev };
+                                if (next <= 0) delete copy[prod.id];
+                                else copy[prod.id] = next;
+                                return copy;
+                              })
+                            }
+                          >
+                            <Minus size={15} color="#111827" />
+                          </TouchableOpacity>
+                          <Text style={styles.qtyValue}>{qtyInCart}</Text>
+                          <TouchableOpacity
+                            style={styles.qtyBtn}
+                            disabled={qtyInCart >= prod.stock}
+                            onPress={() =>
+                              setCart((prev) => ({
+                                ...prev,
+                                [prod.id]: Math.min(
+                                  prod.stock,
+                                  (prev[prod.id] ?? 0) + 1,
+                                ),
+                              }))
+                            }
+                          >
+                            <Plus size={15} color="#111827" />
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
                         <TouchableOpacity
                           style={[
-                            styles.miniStepBtn,
-                            quantity >= product.stock && styles.disabledBtn,
+                            styles.addBtn,
+                            outOfStock && { opacity: 0.45 },
                           ]}
-                          onPress={() => handleUpdateCartQty(product, 1)}
-                          disabled={quantity >= product.stock}
+                          disabled={outOfStock}
+                          onPress={() =>
+                            setCart((prev) => ({ ...prev, [prod.id]: 1 }))
+                          }
                         >
-                          <Plus size={14} color="#111827" />
+                          <ShoppingCart size={15} color="#FFFFFF" />
+                          <Text style={styles.addBtnText}>Agregar</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.trashBtn}
-                          onPress={() => handleRemoveFromCart(product.id)}
-                        >
-                          <Trash2 size={16} color="#DC2626" />
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  ))}
-
-                  <View style={styles.transparentBreakdown}>
-                    <View style={styles.breakdownRow}>
-                      <Text style={styles.breakdownLabel}>Subtotal</Text>
-                      <Text style={styles.breakdownValue}>
-                        {formatCurrency(cartSubtotal)}
-                      </Text>
-                    </View>
-                    <View style={styles.breakdownRow}>
-                      <Text style={styles.breakdownLabel}>
-                        Recargos ocultos
-                      </Text>
-                      <Text style={styles.breakdownFree}>$0.00</Text>
-                    </View>
-                    <View
-                      style={[styles.breakdownRow, styles.breakdownTotalRow]}
-                    >
-                      <Text style={styles.breakdownTotalLabel}>
-                        Total a pagar
-                      </Text>
-                      <Text style={styles.breakdownTotalValue}>
-                        {formatCurrency(cartTotal)}
-                      </Text>
+                      )}
                     </View>
                   </View>
+                );
+              })
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      {!isAdmin && cartCount > 0 && (
+        <View style={styles.floatingBar}>
+          <View>
+            <Text style={styles.floatingCount}>
+              {cartCount} {cartCount === 1 ? "producto" : "productos"}
+            </Text>
+            <Text style={styles.floatingTotal}>${cartTotal.toFixed(2)}</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.payNowBtn}
+            onPress={() => {
+              setCompletedOrder(null);
+              setShowCheckout(true);
+            }}
+          >
+            <CreditCard size={16} color="#FFFFFF" />
+            <Text style={styles.payNowText}>Pagar ahora</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Modal Checkout Cliente */}
+      <Modal visible={showCheckout} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {completedOrder ? "Comprobante Digital" : "Pago Transparente"}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setShowCheckout(false);
+                  setCompletedOrder(null);
+                }}
+              >
+                <X size={20} color="#4B5563" />
+              </TouchableOpacity>
+            </View>
+
+            {completedOrder ? (
+              <View style={{ gap: 12 }}>
+                <View style={styles.successBox}>
+                  <CheckCircle2 size={36} color="#059669" />
+                  <Text style={styles.successTitle}>
+                    {completedOrder.status === "approved"
+                      ? "Pago aprobado en Modo Prueba"
+                      : "Comprobante enviado · En verificación"}
+                  </Text>
+                  <Text style={styles.orderCodeBadge}>
+                    {completedOrder.order_code}
+                  </Text>
+                  <Text style={styles.receiptRefText}>
+                    Referencia: {completedOrder.receipt_reference}
+                  </Text>
                 </View>
 
-                <Text style={styles.sectionHeading}>Método de pago</Text>
-
-                {/* Opción 1: Tarjeta (Modo Prueba) */}
                 <TouchableOpacity
-                  style={[
-                    styles.paymentOptionCard,
-                    paymentMethod === "card_test" &&
-                      styles.paymentOptionCardActive,
-                  ]}
-                  onPress={() => setPaymentMethod("card_test")}
-                  activeOpacity={0.85}
+                  style={styles.primaryBtnFull}
+                  onPress={() => {
+                    setShowCheckout(false);
+                    setCompletedOrder(null);
+                  }}
                 >
-                  <View style={styles.paymentOptionHeader}>
-                    <View style={styles.paymentIconBox}>
-                      <CreditCard size={20} color="#2563EB" />
-                    </View>
-                    <View style={styles.paymentOptionText}>
-                      <Text style={styles.paymentOptionTitle}>
-                        Tarjeta (Modo Prueba)
-                      </Text>
-                      <Text style={styles.paymentOptionSubtitle}>
-                        Genera comprobante digital inmediato con código de orden
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.radioOuter,
-                        paymentMethod === "card_test" &&
-                          styles.radioOuterActive,
-                      ]}
-                    >
-                      {paymentMethod === "card_test" && (
-                        <View style={styles.radioInner} />
-                      )}
-                    </View>
-                  </View>
-
-                  {paymentMethod === "card_test" && (
-                    <View style={styles.paymentDetailsBox}>
-                      <Text style={styles.sandboxCardLine}>
-                        VISA Prueba •••• 4242 · Exp 12/29 · CVV 123
-                      </Text>
-                      <Text style={styles.sandboxHint}>
-                        Simulación segura: no genera cargos bancarios reales.
-                      </Text>
-                    </View>
-                  )}
+                  <Text style={styles.primaryBtnText}>Volver a la tienda</Text>
                 </TouchableOpacity>
+              </View>
+            ) : cartItems.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <ShoppingCart size={32} color="#9CA3AF" />
+                <Text style={styles.emptyTitle}>Tu carrito está vacío</Text>
+              </View>
+            ) : (
+              <ScrollView style={{ maxHeight: 440 }}>
+                {cartItems.map((item) => (
+                  <View key={item.id} style={styles.checkoutItem}>
+                    <Text style={styles.checkoutItemName}>
+                      {item.quantity}x {item.name}
+                    </Text>
+                    <Text style={styles.checkoutItemPrice}>
+                      ${(item.price * item.quantity).toFixed(2)}
+                    </Text>
+                  </View>
+                ))}
 
-                {/* Opción 2: Transferencia Bancaria Gamis */}
+                <View style={styles.totalRow}>
+                  <Text style={styles.totalLabel}>Total a pagar</Text>
+                  <Text style={styles.totalValue}>${cartTotal.toFixed(2)}</Text>
+                </View>
+
+                <Text style={styles.methodHeading}>Método de pago</Text>
+
                 <TouchableOpacity
                   style={[
-                    styles.paymentOptionCard,
-                    paymentMethod === "bank_transfer" &&
-                      styles.paymentOptionCardActive,
+                    styles.methodCard,
+                    paymentMethod === "card" && styles.methodCardActive,
                   ]}
-                  onPress={() => setPaymentMethod("bank_transfer")}
-                  activeOpacity={0.85}
+                  onPress={() => setPaymentMethod("card")}
                 >
-                  <View style={styles.paymentOptionHeader}>
-                    <View style={styles.paymentIconBox}>
-                      <Landmark size={20} color="#2563EB" />
-                    </View>
-                    <View style={styles.paymentOptionText}>
-                      <Text style={styles.paymentOptionTitle}>
-                        Transferencia Bancaria Gamis
-                      </Text>
-                      <Text style={styles.paymentOptionSubtitle}>
-                        Depósito o transferencia directa sin comisiones
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.radioOuter,
-                        paymentMethod === "bank_transfer" &&
-                          styles.radioOuterActive,
-                      ]}
-                    >
-                      {paymentMethod === "bank_transfer" && (
-                        <View style={styles.radioInner} />
-                      )}
-                    </View>
+                  <CreditCard size={18} color="#2563EB" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.methodTitle}>
+                      Tarjeta (Modo Prueba)
+                    </Text>
+                    <Text style={styles.methodSub}>
+                      Genera comprobante digital inmediato
+                    </Text>
                   </View>
-
-                  {paymentMethod === "bank_transfer" && (
-                    <View style={styles.paymentDetailsBox}>
-                      <Text style={styles.bankDetailLine}>
-                        <Text style={styles.bankDetailBold}>Banco:</Text> Banco
-                        Pichincha
-                      </Text>
-                      <Text style={styles.bankDetailLine}>
-                        <Text style={styles.bankDetailBold}>
-                          Cuenta Corriente:
-                        </Text>{" "}
-                        2100489312
-                      </Text>
-                      <Text style={styles.bankDetailLine}>
-                        <Text style={styles.bankDetailBold}>Titular:</Text>{" "}
-                        Gamis Tech Center
-                      </Text>
-                      <Text style={styles.bankDetailLine}>
-                        <Text style={styles.bankDetailBold}>RUC:</Text>{" "}
-                        1793184920001
-                      </Text>
-                      <Text style={styles.bankDetailLine}>
-                        <Text style={styles.bankDetailBold}>Correo:</Text>{" "}
-                        pagos@gamis.ec
-                      </Text>
-                    </View>
-                  )}
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[
-                    styles.submitBtn,
-                    processingPayment && styles.disabledBtn,
+                    styles.methodCard,
+                    paymentMethod === "transfer" && styles.methodCardActive,
                   ]}
-                  onPress={handleConfirmPayment}
-                  disabled={processingPayment}
-                  activeOpacity={0.85}
+                  onPress={() => setPaymentMethod("transfer")}
                 >
-                  {processingPayment ? (
+                  <Landmark size={18} color="#2563EB" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.methodTitle}>
+                      Transferencia Bancaria Gamis
+                    </Text>
+                    <Text style={styles.methodSub}>
+                      Banco Pichincha · Cta. Cte. 2100493312 · RUC 1793184920001
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+
+                {paymentMethod === "transfer" && (
+                  <View style={{ marginTop: 10, gap: 6 }}>
+                    <Text style={styles.inputLabel}>
+                      N.º de Comprobante / Referencia de Transferencia *
+                    </Text>
+                    <TextInput
+                      style={styles.modalInput}
+                      placeholder="Ej. TRF-849201 o Banco origen"
+                      placeholderTextColor="#6B7280"
+                      value={receiptRef}
+                      onChangeText={setReceiptRef}
+                    />
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={[styles.primaryBtnFull, { marginTop: 14 }]}
+                  disabled={processingOrder}
+                  onPress={handleConfirmCheckout}
+                >
+                  {processingOrder ? (
                     <ActivityIndicator color="#FFFFFF" />
-                  ) : paymentMethod === "card_test" ? (
-                    <>
-                      <CreditCard size={18} color="#FFFFFF" />
-                      <Text style={styles.submitBtnText}>
-                        Pagar {formatCurrency(cartTotal)} (Modo Prueba)
-                      </Text>
-                    </>
                   ) : (
-                    <>
-                      <Upload size={18} color="#FFFFFF" />
-                      <Text style={styles.submitBtnText}>
-                        Confirmar envío de comprobante
-                      </Text>
-                    </>
+                    <Text style={styles.primaryBtnText}>
+                      {paymentMethod === "transfer"
+                        ? "Confirmar envío de comprobante"
+                        : `Pagar $${cartTotal.toFixed(2)} (Modo Prueba)`}
+                    </Text>
                   )}
                 </TouchableOpacity>
               </ScrollView>
@@ -1033,350 +900,257 @@ export default function StoreScreen() {
         </View>
       </Modal>
 
-      {/* MODAL ADMIN: Registrar nuevo producto */}
-      <Modal
-        visible={addModalVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setAddModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          style={styles.modalBackdrop}
-        >
-          <View style={styles.modalSheet}>
+      {/* Modal Mis Pedidos (Cliente) */}
+      <Modal visible={showMyOrders} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Registrar Producto</Text>
-              <Pressable onPress={() => setAddModalVisible(false)}>
-                <X size={24} color="#4B5563" />
-              </Pressable>
-            </View>
-
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={styles.inputLabel}>Nombre</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Ej. SSD NVMe Kingston 1TB"
-                placeholderTextColor="#9CA3AF"
-                value={newName}
-                onChangeText={setNewName}
-              />
-
-              <Text style={styles.inputLabel}>Categoría</Text>
-              <View style={styles.categorySelectorGrid}>
-                {SUGGESTED_CATEGORIES.map((cat) => {
-                  const selected = newCategory === cat;
-                  return (
-                    <TouchableOpacity
-                      key={cat}
-                      style={[
-                        styles.categoryOptionChip,
-                        selected && styles.categoryOptionChipSelected,
-                      ]}
-                      onPress={() => setNewCategory(cat)}
-                    >
-                      <Text
-                        style={[
-                          styles.categoryOptionText,
-                          selected && styles.categoryOptionTextSelected,
-                        ]}
-                      >
-                        {cat}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-              <TextInput
-                style={[styles.input, styles.categoryInputSpacing]}
-                placeholder="O escribe una categoría personalizada"
-                placeholderTextColor="#9CA3AF"
-                value={newCategory}
-                onChangeText={setNewCategory}
-              />
-
-              <Text style={styles.inputLabel}>Descripción</Text>
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                placeholder="Detalles técnicos, compatibilidad o garantía..."
-                placeholderTextColor="#9CA3AF"
-                value={newDescription}
-                onChangeText={setNewDescription}
-                multiline
-                numberOfLines={3}
-                textAlignVertical="top"
-              />
-
-              <View style={styles.twoColRow}>
-                <View style={styles.colField}>
-                  <Text style={styles.inputLabel}>Precio (USD)</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="59.99"
-                    placeholderTextColor="#9CA3AF"
-                    keyboardType="decimal-pad"
-                    value={newPrice}
-                    onChangeText={setNewPrice}
-                  />
-                </View>
-
-                <View style={styles.colField}>
-                  <Text style={styles.inputLabel}>Stock inicial</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="10"
-                    placeholderTextColor="#9CA3AF"
-                    keyboardType="number-pad"
-                    value={newStock}
-                    onChangeText={setNewStock}
-                  />
-                </View>
-              </View>
-
-              <TouchableOpacity
-                style={[styles.submitBtn, savingProduct && styles.disabledBtn]}
-                onPress={handleCreateProduct}
-                disabled={savingProduct}
-                activeOpacity={0.85}
-              >
-                {savingProduct ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.submitBtnText}>Guardar producto</Text>
-                )}
+              <Text style={styles.modalTitle}>Mis Pedidos y Comprobantes</Text>
+              <TouchableOpacity onPress={() => setShowMyOrders(false)}>
+                <X size={20} color="#4B5563" />
               </TouchableOpacity>
+            </View>
+            <ScrollView style={{ maxHeight: 420 }}>
+              {orders.length === 0 ? (
+                <Text style={styles.emptySub}>
+                  Aún no has realizado pedidos en la tienda.
+                </Text>
+              ) : (
+                orders.map((ord) => (
+                  <View key={ord.id} style={styles.orderCard}>
+                    <View style={styles.orderTopRow}>
+                      <Text style={styles.orderCode}>{ord.order_code}</Text>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "700",
+                          color:
+                            ord.status === "approved"
+                              ? "#047857"
+                              : ord.status === "pending_verification"
+                                ? "#B45309"
+                                : "#B91C1C",
+                        }}
+                      >
+                        {ord.status === "approved"
+                          ? "Pago Aprobado"
+                          : ord.status === "pending_verification"
+                            ? "En verificación"
+                            : "Rechazado"}
+                      </Text>
+                    </View>
+                    <Text style={styles.orderMeta}>
+                      Comprobante: {ord.receipt_reference} · Total: $
+                      {ord.total.toFixed(2)}
+                    </Text>
+                  </View>
+                ))
+              )}
             </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
-    </SafeAreaView>
+
+      {/* Modal Nuevo Producto (Admin) */}
+      <Modal visible={showAddProduct} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Registrar Producto</Text>
+              <TouchableOpacity onPress={() => setShowAddProduct(false)}>
+                <X size={20} color="#4B5563" />
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Nombre del producto"
+              value={newName}
+              onChangeText={setNewName}
+            />
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Descripción corta"
+              value={newDesc}
+              onChangeText={setNewDesc}
+            />
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Categoría (Memorias, Periféricos...)"
+              value={newCategory}
+              onChangeText={setNewCategory}
+            />
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Precio USD (ej. 25.00)"
+              keyboardType="numeric"
+              value={newPrice}
+              onChangeText={setNewPrice}
+            />
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Stock inicial"
+              keyboardType="numeric"
+              value={newStock}
+              onChangeText={setNewStock}
+            />
+            <TouchableOpacity
+              style={styles.primaryBtnFull}
+              disabled={savingProduct}
+              onPress={handleCreateProduct}
+            >
+              <Text style={styles.primaryBtnText}>Guardar Producto</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F3F4F6",
-  },
-  header: {
+  container: { flex: 1, backgroundColor: "#F3F4F6" },
+  content: { padding: 16, paddingBottom: 96, gap: 12 },
+  headerRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: "#FFFFFF",
-    borderBottomWidth: 1,
-    borderBottomColor: "#E5E7EB",
   },
-  headerTextContainer: {
-    flex: 1,
-    paddingRight: 12,
-  },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  headerSubtitle: {
-    fontSize: 13,
-    color: "#4B5563",
-    marginTop: 2,
-  },
-  primaryActionBtn: {
+  title: { fontSize: 22, fontWeight: "800", color: "#111827" },
+  subtitle: { fontSize: 13, color: "#4B5563", marginTop: 2 },
+  primaryBtn: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#2563EB",
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
+    paddingVertical: 10,
+    borderRadius: 12,
     gap: 6,
   },
-  primaryActionBtnText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  cartHeaderBtn: {
-    width: 44,
-    height: 44,
+  primaryBtnFull: {
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#2563EB",
+    paddingVertical: 13,
     borderRadius: 12,
-    backgroundColor: "#F3F4F6",
+  },
+  primaryBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
+  clientHeaderActions: { flexDirection: "row", gap: 8 },
+  ordersIconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: "#EFF6FF",
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cartIconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#E5E7EB",
     alignItems: "center",
     justifyContent: "center",
   },
-  cartBadge: {
+  badge: {
     position: "absolute",
-    top: -5,
-    right: -5,
-    minWidth: 20,
-    height: 20,
-    borderRadius: 10,
+    top: -4,
+    right: -4,
     backgroundColor: "#2563EB",
-    alignItems: "center",
-    justifyContent: "center",
+    borderRadius: 10,
     paddingHorizontal: 5,
+    paddingVertical: 1,
   },
-  cartBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  searchWrapper: {
-    paddingHorizontal: 16,
-    paddingTop: 12,
-  },
-  searchBox: {
+  badgeText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
+  segmentRow: { flexDirection: "row", gap: 8 },
+  segmentBtn: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#D1D5DB",
     borderRadius: 12,
+    paddingVertical: 10,
+    gap: 6,
+  },
+  segmentBtnActive: { backgroundColor: "#2563EB", borderColor: "#2563EB" },
+  segmentText: { fontSize: 12, fontWeight: "700", color: "#4B5563" },
+  segmentTextActive: { color: "#FFFFFF" },
+  searchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
     paddingHorizontal: 12,
-    height: 44,
     gap: 8,
   },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-    color: "#111827",
-  },
-  categoriesWrapper: {
-    paddingVertical: 12,
-  },
-  categoriesContent: {
-    paddingHorizontal: 16,
-    gap: 8,
-  },
-  categoryChip: {
+  searchInput: { flex: 1, paddingVertical: 10, fontSize: 14, color: "#111827" },
+  catsRow: { gap: 8, paddingVertical: 2 },
+  catChip: {
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 999,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
-    borderColor: "#D1D5DB",
+    borderColor: "#E5E7EB",
   },
-  categoryChipActive: {
-    backgroundColor: "#2563EB",
-    borderColor: "#2563EB",
-  },
-  categoryChipText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#4B5563",
-  },
-  categoryChipTextActive: {
-    color: "#FFFFFF",
-  },
-  listContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 32,
-    gap: 12,
-  },
-  listContentWithCartBar: {
-    paddingBottom: 108,
-  },
-  card: {
+  catChipActive: { backgroundColor: "#2563EB", borderColor: "#2563EB" },
+  catChipText: { fontSize: 13, fontWeight: "600", color: "#374151" },
+  catChipTextActive: { color: "#FFFFFF" },
+  productCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 16,
-    padding: 16,
+    padding: 15,
     borderWidth: 1,
     borderColor: "#E5E7EB",
-    shadowColor: "#000000",
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  cardTopRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 10,
     gap: 8,
   },
-  categoryTag: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#EFF6FF",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    gap: 5,
-  },
-  categoryTagText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#2563EB",
-  },
-  badgesRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  inactiveBadge: {
-    backgroundColor: "#F3F4F6",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  inactiveBadgeText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#4B5563",
-  },
-  stockBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  stockBadgeOk: {
-    backgroundColor: "#ECFDF5",
-  },
-  stockBadgeEmpty: {
-    backgroundColor: "#FEF2F2",
-  },
-  stockBadgeText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  stockBadgeTextOk: {
-    color: "#047857",
-  },
-  stockBadgeTextEmpty: {
-    color: "#B91C1C",
-  },
-  productTitle: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  productDescription: {
-    fontSize: 13,
-    color: "#4B5563",
-    marginTop: 4,
-    lineHeight: 19,
-  },
-  cardBottomRow: {
+  prodTopRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginTop: 14,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: "#F3F4F6",
   },
-  productPrice: {
-    fontSize: 19,
-    fontWeight: "800",
-    color: "#111827",
+  catBadge: {
+    backgroundColor: "#EFF6FF",
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
-  addToCartBtn: {
+  catBadgeText: { fontSize: 11, fontWeight: "700", color: "#2563EB" },
+  stockBadge: {
+    backgroundColor: "#ECFDF5",
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  stockBadgeText: { fontSize: 11, fontWeight: "700", color: "#059669" },
+  prodName: { fontSize: 16, fontWeight: "700", color: "#111827" },
+  prodDesc: { fontSize: 13, color: "#4B5563" },
+  prodBottomRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 4,
+  },
+  prodPrice: { fontSize: 20, fontWeight: "800", color: "#111827" },
+  qtyControl: { flexDirection: "row", alignItems: "center", gap: 10 },
+  qtyBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: "#F3F4F6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  qtyValue: { fontSize: 15, fontWeight: "700", color: "#111827" },
+  addBtn: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#2563EB",
@@ -1385,91 +1159,23 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     gap: 6,
   },
-  addToCartBtnText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  cartQtyStepper: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#F3F4F6",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    paddingHorizontal: 4,
-    paddingVertical: 3,
-    gap: 10,
-  },
-  qtyStepperBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  qtyStepperValue: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#111827",
-    minWidth: 18,
-    textAlign: "center",
-  },
-  adminStockControls: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  stockStepBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: "#F3F4F6",
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  stockValueBox: {
-    minWidth: 36,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  stockValueText: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  floatingCartBar: {
+  addBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 13 },
+  floatingBar: {
     position: "absolute",
     left: 16,
     right: 16,
-    bottom: 16,
+    bottom: 14,
     backgroundColor: "#111827",
     borderRadius: 16,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 12,
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    shadowColor: "#000000",
-    shadowOpacity: 0.16,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    justifyContent: "space-between",
   },
-  floatingCartLabel: {
-    fontSize: 12,
-    color: "#D1D5DB",
-  },
-  floatingCartTotal: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#FFFFFF",
-    marginTop: 1,
-  },
-  checkoutTriggerBtn: {
+  floatingCount: { color: "#9CA3AF", fontSize: 12 },
+  floatingTotal: { color: "#FFFFFF", fontSize: 18, fontWeight: "800" },
+  payNowBtn: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#2563EB",
@@ -1478,425 +1184,150 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     gap: 6,
   },
-  checkoutTriggerBtnText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
-  },
-  centerState: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 32,
-    paddingVertical: 56,
-  },
-  centerStateTitle: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#111827",
-    marginTop: 12,
-    textAlign: "center",
-  },
-  centerStateSubtitle: {
-    fontSize: 13,
-    color: "#4B5563",
-    textAlign: "center",
-    marginTop: 6,
-    lineHeight: 19,
-  },
+  payNowText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: "rgba(17, 24, 39, 0.5)",
+    backgroundColor: "rgba(0,0,0,0.45)",
     justifyContent: "flex-end",
   },
-  modalSheet: {
+  modalCard: {
     backgroundColor: "#FFFFFF",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 20,
-    maxHeight: "90%",
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    padding: 18,
+    gap: 12,
   },
   modalHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 16,
   },
-  modalTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  modalTitle: {
-    fontSize: 19,
-    fontWeight: "700",
+  modalTitle: { fontSize: 18, fontWeight: "800", color: "#111827" },
+  modalInput: {
+    backgroundColor: "#F3F4F6",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#D1D5DB",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
     color: "#111827",
   },
-  sectionHeading: {
+  inputLabel: { fontSize: 12, fontWeight: "700", color: "#374151" },
+  checkoutItem: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingVertical: 6,
+  },
+  checkoutItemName: { fontSize: 14, color: "#111827" },
+  checkoutItemPrice: { fontSize: 14, fontWeight: "700", color: "#111827" },
+  totalRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    borderTopWidth: 1,
+    borderTopColor: "#E5E7EB",
+    paddingTop: 10,
+    marginTop: 6,
+  },
+  totalLabel: { fontSize: 15, fontWeight: "700", color: "#111827" },
+  totalValue: { fontSize: 18, fontWeight: "800", color: "#2563EB" },
+  methodHeading: {
     fontSize: 14,
     fontWeight: "700",
     color: "#111827",
-    marginTop: 10,
-    marginBottom: 8,
+    marginTop: 12,
+    marginBottom: 6,
   },
-  summaryCard: {
-    backgroundColor: "#F3F4F6",
-    borderRadius: 14,
+  methodCard: {
+    flexDirection: "row",
+    alignItems: "center",
     padding: 12,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: "#E5E7EB",
     marginBottom: 8,
+    gap: 10,
   },
-  checkoutItemRow: {
-    flexDirection: "row",
+  methodCardActive: { borderColor: "#2563EB", backgroundColor: "#EFF6FF" },
+  methodTitle: { fontSize: 14, fontWeight: "700", color: "#111827" },
+  methodSub: { fontSize: 12, color: "#4B5563" },
+  successBox: {
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: "#E5E7EB",
-  },
-  checkoutItemInfo: {
-    flex: 1,
-    paddingRight: 8,
-  },
-  checkoutItemTitle: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#111827",
-  },
-  checkoutItemSub: {
-    fontSize: 12,
-    color: "#4B5563",
-    marginTop: 2,
-  },
-  checkoutItemActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  miniStepBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 7,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  miniStepQty: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#111827",
-    minWidth: 16,
-    textAlign: "center",
-  },
-  trashBtn: {
-    padding: 4,
-    marginLeft: 2,
-  },
-  transparentBreakdown: {
-    paddingTop: 10,
+    backgroundColor: "#F9FAFB",
+    borderRadius: 14,
+    padding: 18,
     gap: 6,
   },
-  breakdownRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
+  successTitle: { fontSize: 16, fontWeight: "800", color: "#111827" },
+  orderCodeBadge: { fontSize: 13, fontWeight: "800", color: "#2563EB" },
+  receiptRefText: { fontSize: 12, color: "#4B5563" },
+  emptyCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    padding: 28,
     alignItems: "center",
+    gap: 6,
   },
-  breakdownLabel: {
-    fontSize: 13,
-    color: "#4B5563",
-  },
-  breakdownValue: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#111827",
-  },
-  breakdownFree: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#059669",
-  },
-  breakdownTotalRow: {
-    marginTop: 4,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: "#D1D5DB",
-  },
-  breakdownTotalLabel: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  breakdownTotalValue: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#111827",
-  },
-  paymentOptionCard: {
+  emptyTitle: { fontSize: 15, fontWeight: "700", color: "#111827" },
+  emptySub: { fontSize: 13, color: "#6B7280", textAlign: "center" },
+  orderCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 14,
     padding: 14,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: "#E5E7EB",
-    marginBottom: 10,
+    gap: 6,
   },
-  paymentOptionCardActive: {
-    borderColor: "#2563EB",
-    backgroundColor: "#EFF6FF",
+  orderTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
   },
-  paymentOptionHeader: {
+  orderCode: { fontSize: 13, fontWeight: "800", color: "#2563EB" },
+  statusPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
+  statusApproved: { backgroundColor: "#ECFDF5" },
+  statusPending: { backgroundColor: "#FEF3C7" },
+  statusRejected: { backgroundColor: "#FEE2E2" },
+  statusPillText: { fontSize: 11, fontWeight: "700" },
+  orderClient: { fontSize: 13, fontWeight: "700", color: "#111827" },
+  orderMeta: { fontSize: 12, color: "#4B5563" },
+  orderItemsBox: {
+    backgroundColor: "#F9FAFB",
+    borderRadius: 8,
+    padding: 8,
+    marginTop: 4,
+    gap: 3,
+  },
+  orderItemLine: { fontSize: 12, color: "#374151" },
+  orderTotalLine: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#111827",
+    marginTop: 4,
+  },
+  orderActionsRow: { flexDirection: "row", gap: 8, marginTop: 6 },
+  approveOrderBtn: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-  },
-  paymentIconBox: {
-    width: 40,
-    height: 40,
+    justifyContent: "center",
+    backgroundColor: "#059669",
     borderRadius: 10,
-    backgroundColor: "#FFFFFF",
+    paddingVertical: 10,
+    gap: 6,
+  },
+  approveOrderText: { color: "#FFFFFF", fontWeight: "700", fontSize: 13 },
+  rejectOrderBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#FEF2F2",
     borderWidth: 1,
-    borderColor: "#DBEAFE",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  paymentOptionText: {
-    flex: 1,
-  },
-  paymentOptionTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  paymentOptionSubtitle: {
-    fontSize: 12,
-    color: "#4B5563",
-    marginTop: 2,
-  },
-  radioOuter: {
-    width: 20,
-    height: 20,
+    borderColor: "#FECACA",
     borderRadius: 10,
-    borderWidth: 2,
-    borderColor: "#9CA3AF",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  radioOuterActive: {
-    borderColor: "#2563EB",
-  },
-  radioInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "#2563EB",
-  },
-  paymentDetailsBox: {
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#DBEAFE",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     gap: 4,
   },
-  sandboxCardLine: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#111827",
-  },
-  sandboxHint: {
-    fontSize: 12,
-    color: "#4B5563",
-  },
-  bankDetailLine: {
-    fontSize: 13,
-    color: "#111827",
-  },
-  bankDetailBold: {
-    fontWeight: "700",
-  },
-  emptyCartModal: {
-    alignItems: "center",
-    paddingVertical: 40,
-  },
-  receiptBox: {
-    backgroundColor: "#F3F4F6",
-    borderRadius: 16,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: "#E5E7EB",
-    alignItems: "center",
-  },
-  receiptIconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: "#ECFDF5",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 10,
-  },
-  receiptHeading: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#111827",
-    textAlign: "center",
-  },
-  receiptSubheading: {
-    fontSize: 13,
-    color: "#4B5563",
-    marginTop: 2,
-    textAlign: "center",
-  },
-  orderCodeBanner: {
-    width: "100%",
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 14,
-    alignItems: "center",
-  },
-  orderCodeLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#4B5563",
-    letterSpacing: 0.8,
-  },
-  orderCodeValue: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#2563EB",
-    marginTop: 2,
-  },
-  receiptDivider: {
-    width: "100%",
-    height: 1,
-    backgroundColor: "#E5E7EB",
-    marginVertical: 12,
-  },
-  receiptMetaRow: {
-    width: "100%",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 4,
-  },
-  receiptMetaLabel: {
-    fontSize: 12,
-    color: "#4B5563",
-  },
-  receiptMetaValue: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#111827",
-  },
-  receiptItemRow: {
-    width: "100%",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 6,
-  },
-  receiptItemName: {
-    flex: 1,
-    fontSize: 13,
-    color: "#111827",
-    paddingRight: 8,
-  },
-  receiptItemPrice: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#111827",
-  },
-  receiptTotalRow: {
-    width: "100%",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginTop: 6,
-  },
-  receiptTotalLabel: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  receiptTotalValue: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#111827",
-  },
-  inputLabel: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#111827",
-    marginTop: 12,
-    marginBottom: 6,
-  },
-  input: {
-    backgroundColor: "#F3F4F6",
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    fontSize: 14,
-    color: "#111827",
-  },
-  categoryInputSpacing: {
-    marginTop: 8,
-  },
-  textArea: {
-    minHeight: 80,
-  },
-  categorySelectorGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  categoryOptionChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    backgroundColor: "#F3F4F6",
-  },
-  categoryOptionChipSelected: {
-    backgroundColor: "#2563EB",
-    borderColor: "#2563EB",
-  },
-  categoryOptionText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#4B5563",
-  },
-  categoryOptionTextSelected: {
-    color: "#FFFFFF",
-  },
-  twoColRow: {
-    flexDirection: "row",
-    gap: 12,
-  },
-  colField: {
-    flex: 1,
-  },
-  submitBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#2563EB",
-    borderRadius: 12,
-    paddingVertical: 14,
-    marginTop: 18,
-    marginBottom: 12,
-    gap: 8,
-  },
-  submitBtnText: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  disabledBtn: {
-    opacity: 0.5,
-  },
+  rejectOrderText: { color: "#DC2626", fontWeight: "700", fontSize: 13 },
 });
